@@ -13,9 +13,9 @@ The server stores only ciphertext, public keys, and an encrypted backup of each 
 | Path | Purpose |
 | --- | --- |
 | `hush-messenger/server.js` | Node server (Express + ws, JSON file storage). Serves the app, accounts, messages, sign-in security, and the assistant. |
-| `hush-messenger/security.js` | Shared helpers for authenticator codes (TOTP) and passkeys (WebAuthn checks). |
+| `hush-messenger/security.js` | Shared helpers for authenticator codes (TOTP) and passkeys (WebAuthn). Works in Node 22 and Cloudflare Workers. |
 | `hush-messenger/security-routes.js` | API routes for passkeys, authenticator codes, and two-factor sign-in. |
-| `hush-messenger/worker.js` | Cloudflare Worker version (Freebuff Sites): API, D1 storage, realtime tickets, static assets. |
+| `hush-messenger/worker.js` | Cloudflare Worker version (Freebuff Sites): API, D1 storage, sign-in security, realtime tickets, static assets. |
 | `hush-messenger/public/` | Browser app (HTML, CSS, crypto, UI, realtime client, sign-in security helpers). |
 | `hush-messenger/freebuff-realtime/` | Realtime helper for the Worker version (local test setup only). |
 | `hush-messenger/freebuff-site.json` | Freebuff Sites deploy manifest. |
@@ -43,9 +43,9 @@ Settings (all optional):
 - In Account security (shield button in the sidebar), a user can add passkeys, set up an authenticator app, and turn on two-factor sign-in.
 - With two-factor sign-in on, any two different methods are needed. Two-factor needs at least two methods set up first. If one is removed, two-factor turns off when fewer than two remain.
 - The passphrase still encrypts the private key. After a passkey or authenticator sign-in in a new browser, the app asks for the passphrase once to unlock messages. The server never sees the passphrase.
-- Authenticator secret and passkeys are stored in the server data file. Sign-in tickets last 5 minutes and can be used one time.
+- Authenticator secret and passkeys are stored in the server data file (`server.js`) or the D1 database (`worker.js`). Sign-in tickets last 5 minutes and can be used one time.
 
-The new sign-in methods are in the Node server (`server.js`). The Cloudflare Worker copy (`worker.js`) does not have them yet.
+The sign-in methods work in both versions: the Node server (`server.js`) and the Cloudflare Worker (`worker.js`). Both use the shared helpers in `security.js`.
 
 ## Hush Assistant
 
@@ -67,7 +67,7 @@ Deploy this GitHub repo on Render (free plan):
 
 Note: the free plan has no permanent disk. Accounts and messages are kept in `data/db.json`, so they can reset when Render restarts or redeploys the app. Add a paid disk with `DATA_DIR=/var/data` or use a real database for long-term use. The free service also sleeps after 15 minutes with no traffic; the first visit after that is slow. Passkeys are tied to the site address, so they only work on the address where they were added.
 
-Or deploy `worker.js` to Cloudflare Workers with D1 storage.
+Or deploy the Cloudflare Worker (`worker.js`) to Freebuff Sites with D1 storage. That is the live app above.
 
 ## Limits
 

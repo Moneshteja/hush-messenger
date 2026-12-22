@@ -3,6 +3,7 @@
   "compatibilityDate": "2026-10-01",
   "modules": [
     { "name": "worker.js", "type": "esm", "path": "worker.js" },
+    { "name": "security.js", "type": "esm", "path": "security.js" },
     { "name": "freebuff-realtime/server.js", "type": "esm", "path": "freebuff-realtime/server.js" }
   ],
   "assetsDirectory": "public",
