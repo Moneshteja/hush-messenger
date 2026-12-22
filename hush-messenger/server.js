@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSecurity, methodInfo } from './security-routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,12 +42,14 @@ const KEYLESS_PROVIDERS = [
 const ASSISTANT_PROMPT = `You are Hush Assistant, the friendly built-in helper inside Hush, a private messenger web app.
 
 About Hush:
-- Hush is a simple web messenger with end-to-end encryption. Users create an account with a username (3 to 20 lowercase letters, numbers, or underscores) and a passphrase (at least 8 characters).
+- Hush is a simple web messenger with end-to-end encryption. Users create an account with a username (3 to 20 lowercase letters, numbers, or underscores) and a passphrase (at least 8 characters, with a capital letter, a lowercase letter, a number, and a symbol).
 - Keys are made in the browser with Web Crypto. The passphrase never leaves the browser. A key derived from the passphrase (PBKDF2-SHA-256, 310,000 iterations) logs in and unlocks an encrypted backup of the user's private key.
 - Messages are encrypted in the browser with ECDH P-256, HKDF-SHA-256, and AES-256-GCM before they are sent. The server stores only ciphertext, public keys, and the encrypted key backup. It cannot read messages between people.
 - To start a chat with someone, type their username in the "New chat: username" box. Both people need an account first.
 - "Verify keys" shows a safety number: eight groups of five digits. Both people can compare it in person or on a trusted call. If the numbers match, no one is in the middle.
 - The lock button at the bottom of the sidebar signs out and closes the live connection.
+- Users can sign in three ways: with the passphrase, with a passkey (fingerprint, face, or screen lock), or with a 6-digit code from an authenticator app. One method is enough. In Account security, a user can turn on two-factor sign-in; then any two different methods are needed to sign in.
+- After a passkey or authenticator sign-in, a new browser still asks for the passphrase once, because the passphrase unlocks the private key that reads messages.
 - Messages can be up to 4,000 characters. Enter sends; Shift + Enter adds a new line.
 - Live messages arrive over a realtime connection. A slower check every 12 seconds acts as a fallback.
 - Limits: no forward secrecy, no attachments, no group chats, no key rotation.
@@ -131,7 +134,7 @@ async function askAssistant(env, history) {
 }
 
 function emptyDb() {
-  return { users: {}, sessions: {}, messages: [] };
+  return { users: {}, sessions: {}, messages: [], security: {} };
 }
 
 function loadDb() {
@@ -142,6 +145,7 @@ function loadDb() {
       users: parsed && typeof parsed.users === 'object' && parsed.users ? parsed.users : {},
       sessions: parsed && typeof parsed.sessions === 'object' && parsed.sessions ? parsed.sessions : {},
       messages: parsed && Array.isArray(parsed.messages) ? parsed.messages : [],
+      security: parsed && typeof parsed.security === 'object' && parsed.security ? parsed.security : {},
     };
   } catch (error) {
     console.error(`Could not read ${DB_FILE}. Starting with empty data:`, error.message);
@@ -265,6 +269,33 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '64kb' }));
 
+// Extra sign-in methods: passkeys, authenticator codes, two-factor sign-in.
+function securityRecord(username) {
+  let record = db.security[username];
+  if (!record || typeof record !== 'object') {
+    record = { twoFactor: false, totp: null, totpPending: null, passkeys: [] };
+    db.security[username] = record;
+  }
+  if (!Array.isArray(record.passkeys)) record.passkeys = [];
+  return record;
+}
+
+const security = createSecurity({
+  store: {
+    getUser: (username) => db.users[username] || null,
+    getSecurity: securityRecord,
+    save: saveDb,
+    sessionResponse: (user) => ({
+      token: createSession(user.username),
+      user: publicUser(user),
+      kdf: user.kdf,
+      keyBackup: user.keyBackup,
+    }),
+  },
+});
+
+security.attach(app, { requireAuth });
+
 app.get('/api/health', (req, res) => {
   res.json({ ok: true });
 });
@@ -279,7 +310,12 @@ app.get('/api/auth/params', (req, res) => {
   if (!user) {
     return res.status(404).json({ error: 'No account found with that username.' });
   }
-  return res.json({ kdf: user.kdf });
+  const record = securityRecord(username);
+  return res.json({
+    kdf: user.kdf,
+    twoFactor: Boolean(record.twoFactor),
+    methods: methodInfo(record),
+  });
 });
 
 app.post('/api/register', (req, res) => {
@@ -340,13 +376,7 @@ app.post('/api/login', (req, res) => {
     return res.status(401).json({ error: 'Incorrect passphrase. Try again.' });
   }
 
-  const token = createSession(username);
-  return res.json({
-    token,
-    user: publicUser(user),
-    kdf: user.kdf,
-    keyBackup: user.keyBackup,
-  });
+  return security.grant(res, username, 'passphrase', typeof body.ticket === 'string' ? body.ticket : '');
 });
 
 app.post('/api/logout', requireAuth, (req, res) => {
