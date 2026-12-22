@@ -8,6 +8,8 @@ const decoder = new TextDecoder();
 
 export const KDF_ITERATIONS = 310000;
 export const MAX_MESSAGE_LENGTH = 4000;
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -42,6 +44,13 @@ function backupAad(username) {
 
 function messageAad(id, from, to) {
   return encoder.encode(`hush-msg-v1|${id}|${from}|${to}`);
+}
+
+// New messages bind the ciphertext to the two public keys instead of the two
+// usernames. The keys do not change when a username changes, so old messages
+// stay readable after a rename.
+function messageAadV2(id, fromPublicKey, toPublicKey) {
+  return encoder.encode(`hush-msg-v2|${id}|${fromPublicKey}|${toPublicKey}`);
 }
 
 async function deriveAccountMaterial(passphrase, salt, iterations) {
@@ -136,8 +145,12 @@ export function importPublicKey(publicKeyB64) {
 // Identity keys never rotate in this app, so a pair always maps to one key.
 const messageKeyCache = new WeakMap();
 
-function getMessageKey(privateKey, peerPublicKey, usernameA, usernameB) {
-  const pair = [usernameA, usernameB].sort().join('|');
+// mode 'v2' derives the key from the two public keys, so a username change
+// does not change the key. mode 'v1' is the old username-based derivation,
+// kept so older messages still open.
+function getMessageKey(privateKey, peerPublicKey, mode, a, b) {
+  const sorted = [a, b].sort().join('|');
+  const pair = `${mode}|${sorted}`;
   let forPrivateKey = messageKeyCache.get(privateKey);
   if (!forPrivateKey) {
     forPrivateKey = new Map();
@@ -148,11 +161,12 @@ function getMessageKey(privateKey, peerPublicKey, usernameA, usernameB) {
     pending = (async () => {
       const sharedSecret = await subtle.deriveBits({ name: 'ECDH', public: peerPublicKey }, privateKey, 256);
       const hkdfKey = await subtle.importKey('raw', sharedSecret, 'HKDF', false, ['deriveKey']);
+      const salt = mode === 'v2' ? `hush-pair-v2:${sorted}` : `hush-pair-v1:${sorted}`;
       return subtle.deriveKey(
         {
           name: 'HKDF',
           hash: 'SHA-256',
-          salt: encoder.encode(`hush-pair-v1:${pair}`),
+          salt: encoder.encode(salt),
           info: encoder.encode('hush-message-key-v1'),
         },
         hkdfKey,
@@ -172,15 +186,32 @@ function getMessageKey(privateKey, peerPublicKey, usernameA, usernameB) {
  * the ciphertext as authenticated data, so the server cannot move a message
  * to another chat or change who sent it.
  */
-export async function encryptMessage({ id, text, from, to, myPrivateKey, theirPublicKey }) {
-  if (typeof text !== 'string' || text.length === 0) throw new Error('Message is empty.');
-  if (text.length > MAX_MESSAGE_LENGTH) throw new Error('Message is too long.');
+export async function encryptMessage({ id, text, attachments = [], from, to, myPrivateKey, theirPublicKey, myPublicKeyB64, theirPublicKeyB64 }) {
+  const body = typeof text === 'string' ? text : '';
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (body.length === 0 && list.length === 0) throw new Error('Message is empty.');
+  if (body.length > MAX_MESSAGE_LENGTH) throw new Error('Message is too long.');
+  if (list.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new Error('Too many files in one message.');
+  const files = list.map((item) => ({
+    id: String(item.id),
+    key: String(item.key),
+    iv: String(item.iv),
+    name: String(item.name || 'file').slice(0, 255),
+    type: String(item.type || 'application/octet-stream').slice(0, 100),
+    size: Number(item.size) || 0,
+  }));
 
-  const key = await getMessageKey(myPrivateKey, theirPublicKey, from, to);
+  const useKeys = Boolean(myPublicKeyB64 && theirPublicKeyB64);
+  const key = useKeys
+    ? await getMessageKey(myPrivateKey, theirPublicKey, 'v2', myPublicKeyB64, theirPublicKeyB64)
+    : await getMessageKey(myPrivateKey, theirPublicKey, 'v1', from, to);
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const payload = encoder.encode(JSON.stringify({ v: 1, text }));
+  const payload = encoder.encode(JSON.stringify({ v: 1, text: body, attachments: files }));
+  const aad = useKeys
+    ? messageAadV2(id, myPublicKeyB64, theirPublicKeyB64)
+    : messageAad(id, from, to);
   const ciphertext = await subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: messageAad(id, from, to), tagLength: 128 },
+    { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
     key,
     payload,
   );
@@ -197,24 +228,98 @@ export async function encryptMessage({ id, text, from, to, myPrivateKey, theirPu
  * Decrypt one chat message from the server. Throws if the ciphertext, sender,
  * recipient or message id has been altered.
  */
-export async function decryptMessage({ message, myPrivateKey, theirPublicKey }) {
+export async function decryptMessage({
+  message,
+  myPrivateKey,
+  theirPublicKey,
+  myUsername = '',
+  myPublicKeyB64 = '',
+  theirPublicKeyB64 = '',
+  aliases = {},
+}) {
   const { id, from, to, iv, ciphertext } = message;
-  const key = await getMessageKey(myPrivateKey, theirPublicKey, from, to);
-  const plaintext = await subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: base64ToBytes(iv),
-      additionalData: messageAad(id, from, to),
-      tagLength: 128,
-    },
-    key,
-    base64ToBytes(ciphertext),
-  );
+  const ciphertextBytes = base64ToBytes(ciphertext);
+  const ivBytes = base64ToBytes(iv);
+
+  let plaintext = null;
+  // Current format: key and associated data come from the public keys, so a
+  // username change does not affect the message.
+  if (myPublicKeyB64 && theirPublicKeyB64) {
+    const iAmSender = Boolean(myUsername) && from === myUsername;
+    const fromKey = iAmSender ? myPublicKeyB64 : theirPublicKeyB64;
+    const toKey = iAmSender ? theirPublicKeyB64 : myPublicKeyB64;
+    const key = await getMessageKey(myPrivateKey, theirPublicKey, 'v2', myPublicKeyB64, theirPublicKeyB64);
+    try {
+      plaintext = await subtle.decrypt(
+        { name: 'AES-GCM', iv: ivBytes, additionalData: messageAadV2(id, fromKey, toKey), tagLength: 128 },
+        key,
+        ciphertextBytes,
+      );
+    } catch {
+      plaintext = null;
+    }
+  }
+  // Older messages used the usernames for both the key and the associated
+  // data. Try the current names and any old names that the server reports.
+  if (!plaintext) {
+    const fromNames = [from, ...((aliases && aliases[from]) || [])];
+    const toNames = [to, ...((aliases && aliases[to]) || [])];
+    for (const fromName of fromNames) {
+      for (const toName of toNames) {
+        const legacyKey = await getMessageKey(myPrivateKey, theirPublicKey, 'v1', fromName, toName);
+        try {
+          plaintext = await subtle.decrypt(
+            { name: 'AES-GCM', iv: ivBytes, additionalData: messageAad(id, fromName, toName), tagLength: 128 },
+            legacyKey,
+            ciphertextBytes,
+          );
+          break;
+        } catch {
+          plaintext = null;
+        }
+      }
+      if (plaintext) break;
+    }
+  }
+  if (!plaintext) throw new Error('This message could not be decrypted.');
   const data = JSON.parse(decoder.decode(plaintext));
-  if (!data || data.v !== 1 || typeof data.text !== 'string') {
+  if (!data || data.v !== 1) {
     throw new Error('Malformed message payload.');
   }
-  return data.text;
+  const text = typeof data.text === 'string' ? data.text : '';
+  const files = Array.isArray(data.attachments) ? data.attachments.filter((item) => item
+    && typeof item.id === 'string' && typeof item.key === 'string' && typeof item.iv === 'string') : [];
+  if (text.length === 0 && files.length === 0) throw new Error('Malformed message payload.');
+  return { text, attachments: files };
+}
+
+/**
+ * Encrypt one file with a fresh AES-256-GCM key. The key and IV travel inside
+ * the end-to-end encrypted message, never to the server on their own.
+ */
+export async function encryptFile(bytes) {
+  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+  const rawKey = new Uint8Array(await subtle.exportKey('raw', key));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, bytes);
+  return {
+    ciphertext: new Uint8Array(ciphertext),
+    keyB64: bytesToBase64(rawKey),
+    ivB64: bytesToBase64(iv),
+  };
+}
+
+/**
+ * Decrypt one file from its ciphertext bytes and the key from the message.
+ */
+export async function decryptFile({ ciphertext, keyB64, ivB64 }) {
+  const key = await subtle.importKey('raw', base64ToBytes(keyB64), { name: 'AES-GCM' }, false, ['decrypt']);
+  const plaintext = await subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToBytes(ivB64), tagLength: 128 },
+    key,
+    ciphertext,
+  );
+  return new Uint8Array(plaintext);
 }
 
 /**
