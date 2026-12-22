@@ -12,6 +12,63 @@ const B64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 const TOKEN_RE = /^[a-f0-9]{64}$/;
 const MAX_BODY_CHARS = 100 * 1024;
 
+// Built-in assistant chat: open-source chat models.
+// If GROQ_API_KEY is set, Groq is tried first. The free keyless providers
+// below need no API key and are used when there is no key and as a fallback.
+const ASSISTANT_MAX_MESSAGES = 16;
+const ASSISTANT_MAX_TOTAL_CHARS = 16000;
+const ASSISTANT_RATE_LIMIT = 25;
+const ASSISTANT_RATE_WINDOW_MS = 10 * 60 * 1000;
+const ASSISTANT_PROVIDER_TIMEOUT_MS = 20000;
+const ASSISTANT_TOTAL_BUDGET_MS = 45000;
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_DEFAULT_MODEL = 'llama-3.3-70b-versatile';
+const KEYLESS_PROVIDERS = [
+  { name: 'kilo', url: 'https://ai-gateway.kilo.ai/api/v1/chat/completions', model: 'kilo-auto/free' },
+  { name: 'grexlabs', url: 'https://grexlabs.in/api/v1/chat/completions', model: 'auto:free' },
+  { name: 'vlmrun', url: 'https://gateway.vlm.run/v1/openai/chat/completions', model: 'qwen/qwen3.5-0.8b' },
+];
+
+const ASSISTANT_PROMPT = `You are Hush Assistant, the friendly built-in helper inside Hush, a private messenger web app.
+
+About Hush:
+- Hush is a simple web messenger with end-to-end encryption. Users create an account with a username (3 to 20 lowercase letters, numbers, or underscores) and a passphrase (at least 8 characters).
+- Keys are made in the browser with Web Crypto. The passphrase never leaves the browser. A key derived from the passphrase (PBKDF2-SHA-256, 310,000 iterations) logs in and unlocks an encrypted backup of the user's private key.
+- Messages are encrypted in the browser with ECDH P-256, HKDF-SHA-256, and AES-256-GCM before they are sent. The server stores only ciphertext, public keys, and the encrypted key backup. It cannot read messages between people.
+- To start a chat with someone, type their username in the "New chat: username" box. Both people need an account first.
+- "Verify keys" shows a safety number: eight groups of five digits. Both people can compare it in person or on a trusted call. If the numbers match, no one is in the middle.
+- The lock button at the bottom of the sidebar signs out and closes the live connection.
+- Messages can be up to 4,000 characters. Enter sends; Shift + Enter adds a new line.
+- Live messages arrive over a realtime connection. A slower check every 12 seconds acts as a fallback.
+- Limits: no forward secrecy, no attachments, no group chats, no key rotation.
+
+About this chat with you:
+- You are talking to a signed-in Hush user inside their chat list. This bot chat is not end-to-end encrypted and is not stored in the Hush database. The text of this chat is sent to the AI provider that writes your replies, and the history stays in the user's browser only.
+- Never ask for a passphrase, private key, or secret. If a user shares one, tell them to change it and never share it.
+- Answer questions about Hush using the facts above. Do not invent features. If you are unsure, say so and suggest checking the app.
+- For other questions, chat normally like a helpful assistant.
+- Keep replies short and friendly: usually two to five sentences. Use plain text only: no Markdown, no tables, no code fences, no HTML. A simple list with "-" at the start of a line is fine.
+- Reply in the same language the user writes in.`;
+
+const assistantUsage = new Map();
+
+function assistantAllowed(username) {
+  const now = Date.now();
+  let entry = assistantUsage.get(username);
+  if (!entry || now >= entry.resetAt) {
+    entry = { count: 0, resetAt: now + ASSISTANT_RATE_WINDOW_MS };
+    assistantUsage.set(username, entry);
+    if (assistantUsage.size > 5000) {
+      for (const [key, value] of assistantUsage) {
+        if (now >= value.resetAt) assistantUsage.delete(key);
+      }
+    }
+  }
+  if (entry.count >= ASSISTANT_RATE_LIMIT) return false;
+  entry.count += 1;
+  return true;
+}
+
 const encoder = new TextEncoder();
 
 const CSP = [
@@ -421,6 +478,90 @@ async function handleRealtimeTicket(request, env, url, auth, requestUrl) {
   }
 }
 
+async function handleAssistant(request, env, username) {
+  const parsed = await readJsonBody(request);
+  if (parsed.error) return parsed.error;
+  const body = parsed.body;
+  const rawMessages = Array.isArray(body.messages) ? body.messages : null;
+  if (!rawMessages || rawMessages.length === 0) {
+    return json({ error: 'Send a message first.' }, 400);
+  }
+
+  const history = [];
+  let totalChars = 0;
+  for (const item of rawMessages.slice(-ASSISTANT_MAX_MESSAGES)) {
+    if (!item || (item.role !== 'user' && item.role !== 'assistant') || typeof item.content !== 'string') {
+      return json({ error: 'Invalid chat history.' }, 400);
+    }
+    const content = item.content.trim();
+    if (!content) continue;
+    if (content.length > 4000) {
+      return json({ error: 'Messages can be up to 4,000 characters.' }, 400);
+    }
+    totalChars += content.length;
+    history.push({ role: item.role, content });
+  }
+  if (totalChars > ASSISTANT_MAX_TOTAL_CHARS) {
+    return json({ error: 'This chat is long. Start a new chat or send a shorter message.' }, 413);
+  }
+  if (history.length === 0 || history[history.length - 1].role !== 'user') {
+    return json({ error: 'Send a message first.' }, 400);
+  }
+  if (!assistantAllowed(username)) {
+    return json({ error: 'You are sending messages very fast. Wait a minute and try again.' }, 429);
+  }
+
+  const providers = [];
+  if (env.GROQ_API_KEY) {
+    providers.push({
+      name: 'groq',
+      url: GROQ_API_URL,
+      model: env.GROQ_MODEL || GROQ_DEFAULT_MODEL,
+      headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` },
+    });
+  }
+  for (const provider of KEYLESS_PROVIDERS) {
+    providers.push({ ...provider, headers: {} });
+  }
+
+  const startedAt = Date.now();
+  for (const provider of providers) {
+    const left = ASSISTANT_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (left < 1000) break;
+    let upstream;
+    try {
+      upstream = await fetch(provider.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...provider.headers },
+        body: JSON.stringify({
+          model: provider.model,
+          messages: [{ role: 'system', content: ASSISTANT_PROMPT }, ...history],
+          temperature: 0.6,
+          max_tokens: 700,
+        }),
+        signal: AbortSignal.timeout(Math.min(ASSISTANT_PROVIDER_TIMEOUT_MS, left)),
+      });
+    } catch (error) {
+      console.error(`Assistant ${provider.name} request failed:`, error && error.message);
+      continue;
+    }
+    if (!upstream.ok) {
+      const detail = await upstream.text().catch(() => '');
+      console.error(`Assistant ${provider.name} error:`, upstream.status, detail.slice(0, 200));
+      continue;
+    }
+    const data = await upstream.json().catch(() => null);
+    const message = data && data.choices && data.choices[0] && data.choices[0].message;
+    const reply = message && typeof message.content === 'string' ? message.content.trim() : '';
+    if (!reply) {
+      console.error(`Assistant ${provider.name} sent an empty reply.`);
+      continue;
+    }
+    return json({ reply: reply.slice(0, 6000) });
+  }
+  return json({ error: 'The assistant could not answer right now. Try again in a moment.' }, 502);
+}
+
 async function handleApi(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -475,6 +616,10 @@ async function handleApi(request, env, url) {
 
   if (path === '/api/realtime/ticket' && method === 'POST') {
     return handleRealtimeTicket(request, env, url, auth, url);
+  }
+
+  if (path === '/api/assistant' && method === 'POST') {
+    return handleAssistant(request, env, auth.username);
   }
 
   return json({ error: 'Not found.' }, 404);
