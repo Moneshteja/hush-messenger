@@ -14,6 +14,13 @@ import { connectRealtime } from './realtime.js';
 
 const $ = (id) => document.getElementById(id);
 
+// Built-in assistant contact. Usernames cannot contain a hyphen, so this
+// name can never collide with a real account.
+const BOT_USERNAME = 'hush-bot';
+const BOT_TITLE = 'Hush Assistant';
+const BOT_CONTEXT_MESSAGES = 16;
+const BOT_STORED_MESSAGES = 60;
+
 const ui = {
   authView: $('authView'),
   appView: $('appView'),
@@ -52,6 +59,8 @@ const ui = {
   verifyPeer: $('verifyPeer'),
   verifyPeerName: $('verifyPeerName'),
   safetyNumber: $('safetyNumber'),
+  secureNote: $('secureNote'),
+  secureNoteText: $('secureNoteText'),
   toast: $('toast'),
 };
 
@@ -75,6 +84,8 @@ const state = {
   rtGen: 0,
   pollTimer: null,
   sending: false,
+  botThinking: false,
+  botNotice: '',
   authMode: 'signin',
   authBusy: false,
 };
@@ -323,6 +334,8 @@ function resetChatState() {
   state.active = null;
   state.drafts.clear();
   state.sending = false;
+  state.botThinking = false;
+  state.botNotice = '';
 
   ui.sendBtn.disabled = false;
   ui.messageInput.value = '';
@@ -352,6 +365,7 @@ async function startSession(token, identity) {
   ui.meAvatar.textContent = initialOf(identity.username);
 
   showAppView();
+  restoreBotChat();
 
   try {
     await syncMessages({ markUnread: false });
@@ -600,7 +614,9 @@ function renderConversations() {
   const items = Array.from(state.conversations.values())
     .map((conversation) => {
       const last = conversation.lastMessageId ? state.messagesById.get(conversation.lastMessageId) : null;
-      return { conversation, last, sortAt: last ? last.createdAt : conversation.openedAt };
+      const timeAt = last ? last.createdAt : conversation.openedAt;
+      const sortAt = last ? last.createdAt : (conversation.isBot ? Number.MAX_SAFE_INTEGER : conversation.openedAt);
+      return { conversation, last, sortAt, timeAt };
     })
     .sort((a, b) => b.sortAt - a.sortAt);
 
@@ -612,7 +628,7 @@ function renderConversations() {
     fragment.append(empty);
   }
 
-  for (const { conversation, last, sortAt } of items) {
+  for (const { conversation, last, timeAt } of items) {
     const active = conversation.username === state.active;
     const button = document.createElement('button');
     button.type = 'button';
@@ -621,11 +637,15 @@ function renderConversations() {
     button.addEventListener('click', () => openConversation(conversation.username));
 
     const avatar = makeAvatar(conversation.username);
+    if (conversation.isBot) {
+      avatar.textContent = 'AI';
+      avatar.classList.add('avatar-bot');
+    }
     const main = document.createElement('span');
     main.className = 'convo-main';
     const name = document.createElement('span');
     name.className = 'convo-name';
-    name.textContent = conversation.username;
+    name.textContent = conversation.isBot ? BOT_TITLE : conversation.username;
     const preview = document.createElement('span');
     preview.className = 'convo-preview';
 
@@ -646,7 +666,7 @@ function renderConversations() {
     side.className = 'convo-side';
     const time = document.createElement('span');
     time.className = 'convo-time';
-    time.textContent = formatListTime(sortAt);
+    time.textContent = formatListTime(timeAt);
     side.append(time);
     if (conversation.unread > 0) {
       const badge = document.createElement('span');
@@ -663,10 +683,24 @@ function renderConversations() {
   ui.convos.replaceChildren(fragment);
 }
 
+function makeBotNoteRow(text, extraClass) {
+  const row = document.createElement('div');
+  row.className = 'msg-row';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble bubble-note';
+  const body = document.createElement('div');
+  body.className = `bubble-text ${extraClass}`;
+  body.textContent = text;
+  bubble.append(body);
+  row.append(bubble);
+  return row;
+}
+
 function renderMessages({ bottom = false } = {}) {
   const peerName = state.active;
   if (!peerName || !state.me) return;
   const meName = state.me.username;
+  const isBot = peerName === BOT_USERNAME;
   const list = state.messages.filter((message) => message.from === peerName || message.to === peerName);
 
   const fragment = document.createDocumentFragment();
@@ -674,9 +708,13 @@ function renderMessages({ bottom = false } = {}) {
     const empty = document.createElement('div');
     empty.className = 'messages-empty';
     const strong = document.createElement('strong');
-    strong.textContent = `This is the start of your chat with @${peerName}.`;
+    strong.textContent = isBot
+      ? `This is your chat with ${BOT_TITLE}.`
+      : `This is the start of your chat with @${peerName}.`;
     const note = document.createElement('span');
-    note.textContent = 'Say hello. Only the two of you can read what you send.';
+    note.textContent = isBot
+      ? 'Ask about Hush, or just say hello. This chat is not end-to-end encrypted and stays in this browser.'
+      : 'Say hello. Only the two of you can read what you send.';
     empty.append(strong, note);
     fragment.append(empty);
   }
@@ -730,6 +768,12 @@ function renderMessages({ bottom = false } = {}) {
     previousAt = message.createdAt;
   }
 
+  if (isBot && state.botThinking) {
+    fragment.append(makeBotNoteRow('Thinking…', 'is-pending'));
+  } else if (isBot && state.botNotice) {
+    fragment.append(makeBotNoteRow(state.botNotice, 'is-note'));
+  }
+
   ui.messages.replaceChildren(fragment);
   if (bottom) ui.messages.scrollTop = ui.messages.scrollHeight;
 }
@@ -742,11 +786,15 @@ function renderChat({ bottom = false } = {}) {
     return;
   }
 
+  const isBot = peerName === BOT_USERNAME;
   ui.emptyState.hidden = true;
   ui.chatScreen.hidden = false;
-  ui.peerName.textContent = peerName;
+  ui.peerName.textContent = isBot ? BOT_TITLE : peerName;
   ui.peerAvatar.className = `avatar avatar-peer color-${colorIndex(peerName)}`;
-  ui.peerAvatar.textContent = initialOf(peerName);
+  ui.peerAvatar.textContent = isBot ? 'AI' : initialOf(peerName);
+  ui.verifyBtn.hidden = isBot;
+  ui.secureNote.classList.toggle('is-bot', isBot);
+  ui.secureNoteText.textContent = isBot ? 'AI assistant · not encrypted' : 'End-to-end encrypted';
   renderMessages({ bottom });
 }
 
@@ -756,6 +804,7 @@ function openConversation(username) {
     state.drafts.set(state.active, ui.messageInput.value);
   }
   state.active = username;
+  state.botNotice = '';
   state.conversations.get(username).unread = 0;
   if (!state.drafts.has(username)) state.drafts.set(username, '');
   ui.messageInput.value = state.drafts.get(username) || '';
@@ -799,6 +848,11 @@ async function handleSend(event) {
   if (!text) return;
   if (text.length > MAX_MESSAGE_LENGTH) {
     showToast('Messages can be up to 4,000 characters.');
+    return;
+  }
+
+  if (peerName === BOT_USERNAME) {
+    await handleBotSend(text, rawValue, peerName);
     return;
   }
 
@@ -880,10 +934,141 @@ async function handleNewChat(event) {
   }
 }
 
+/* Built-in assistant chat. History stays in this browser only. */
+
+function botStorageKey() {
+  return `hush:bot:${state.me.username}`;
+}
+
+function saveBotHistory() {
+  if (!state.me) return;
+  const me = state.me.username;
+  const items = state.messages
+    .filter((message) => message.from === BOT_USERNAME || message.to === BOT_USERNAME)
+    .slice(-BOT_STORED_MESSAGES)
+    .map((message) => {
+      const entry = state.decrypted.get(message.id);
+      return {
+        id: message.id,
+        role: message.from === me ? 'user' : 'bot',
+        text: entry && typeof entry.text === 'string' ? entry.text : '',
+        at: message.createdAt,
+      };
+    });
+  try {
+    localStorage.setItem(botStorageKey(), JSON.stringify(items));
+  } catch {
+    // Storage can be blocked or full. The chat still works in this tab.
+  }
+}
+
+function addBotMessage(role, text, { id = globalThis.crypto.randomUUID(), at = Date.now(), persist = true } = {}) {
+  if (!state.me) return null;
+  const me = state.me.username;
+  const message = {
+    id,
+    from: role === 'user' ? me : BOT_USERNAME,
+    to: role === 'user' ? BOT_USERNAME : me,
+    createdAt: at,
+  };
+  state.messagesById.set(message.id, message);
+  state.messages.push(message);
+  state.messages.sort(compareMessages);
+  state.decrypted.set(message.id, { text });
+  const conversation = ensureConversation(BOT_USERNAME);
+  updateLastMessage(conversation, message);
+  if (persist) saveBotHistory();
+  return message;
+}
+
+function ensureBotConversation() {
+  const conversation = ensureConversation(BOT_USERNAME);
+  conversation.isBot = true;
+  return conversation;
+}
+
+function restoreBotChat() {
+  if (!state.me) return;
+  ensureBotConversation();
+  let stored = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(botStorageKey()) || '[]');
+    if (Array.isArray(parsed)) stored = parsed;
+  } catch {
+    stored = [];
+  }
+  for (const item of stored.slice(-BOT_STORED_MESSAGES)) {
+    if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') continue;
+    if (item.role !== 'user' && item.role !== 'bot') continue;
+    addBotMessage(item.role, item.text, { id: item.id, at: Number(item.at) || Date.now(), persist: false });
+  }
+  renderConversations();
+}
+
+function botContext() {
+  if (!state.me) return [];
+  const me = state.me.username;
+  return state.messages
+    .filter((message) => message.from === BOT_USERNAME || message.to === BOT_USERNAME)
+    .slice(-BOT_CONTEXT_MESSAGES)
+    .map((message) => {
+      const entry = state.decrypted.get(message.id);
+      return {
+        role: message.from === me ? 'user' : 'assistant',
+        content: entry && typeof entry.text === 'string' ? entry.text : '',
+      };
+    })
+    .filter((item) => item.content);
+}
+
+async function handleBotSend(text, rawValue, peerName) {
+  const me = state.me;
+  state.botNotice = '';
+  setSending(true);
+  state.botThinking = true;
+  addBotMessage('user', text);
+  if (state.drafts.get(peerName) === rawValue) {
+    state.drafts.delete(peerName);
+    if (state.active === peerName && ui.messageInput.value === rawValue) {
+      ui.messageInput.value = '';
+      autoGrow();
+    }
+  }
+  renderConversations();
+  renderChat({ bottom: true });
+
+  try {
+    const data = await api('/api/assistant', { method: 'POST', body: { messages: botContext() } });
+    if (state.me !== me) return;
+    const reply = String((data && data.reply) || '').trim();
+    addBotMessage('bot', reply || 'I could not answer that. Try again.');
+  } catch (error) {
+    if (state.me !== me) return;
+    if (error instanceof ApiError && error.status === 401) {
+      state.botThinking = false;
+      lockApp(error.message);
+      return;
+    }
+    state.botNotice = (error instanceof ApiError && error.message)
+      || 'The assistant could not answer right now. Try again.';
+  } finally {
+    if (state.me === me) {
+      state.botThinking = false;
+      setSending(false);
+    }
+  }
+  if (state.me !== me) return;
+  renderConversations();
+  if (state.active === peerName) {
+    renderChat({ bottom: true });
+    ui.messageInput.focus();
+  }
+}
+
 /* Safety number dialog */
 
 async function openVerifyDialog() {
-  if (!state.active || !state.me) return;
+  if (!state.active || !state.me || state.active === BOT_USERNAME) return;
   const peerName = state.active;
   const peer = state.peers.get(peerName);
   if (!peer) return;
