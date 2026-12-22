@@ -10,6 +10,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231a1814'/%3E%3Cpath d='M22 30v-6a10 10 0 0 1 20 0v6' fill='none' stroke='%23f4efe6' stroke-width='5' stroke-linecap='round'/%3E%3Crect x='17' y='29' width='30' height='23' rx='6' fill='%23ff6b3d'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/assistant.css">
+  <link rel="stylesheet" href="/security.css">
 </head>
 <body>
   <div id="authView" class="auth">
@@ -64,22 +65,60 @@
           <p id="authSubtitle">Unlock your messages in this browser.</p>
         </div>
 
+        <div id="authMethods" class="method-tabs" role="tablist" aria-label="Sign-in method">
+          <button type="button" class="method-tab is-active" data-method="passphrase" role="tab" aria-selected="true">Passphrase</button>
+          <button type="button" class="method-tab" data-method="passkey" role="tab" aria-selected="false">Passkey</button>
+          <button type="button" class="method-tab" data-method="totp" role="tab" aria-selected="false">Authenticator</button>
+        </div>
+
         <form id="authForm" novalidate autocomplete="on">
           <div class="field">
             <label class="field-label" for="authUsername">Username</label>
             <input id="authUsername" name="username" type="text" inputmode="text" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="e.g. ada_lovelace" maxlength="20" required>
           </div>
-          <div class="field">
-            <label class="field-label" for="authPassword">Passphrase</label>
-            <span class="password-wrap">
-              <input id="authPassword" name="password" type="password" autocomplete="current-password" placeholder="Your passphrase" required>
-              <button type="button" id="togglePassword" class="text-btn" aria-label="Show passphrase" aria-pressed="false">Show</button>
-            </span>
+          <div id="passphraseFields">
+            <div class="field">
+              <label class="field-label" for="authPassword">Passphrase</label>
+              <span class="password-wrap">
+                <input id="authPassword" name="password" type="password" autocomplete="current-password" placeholder="Your passphrase" required>
+                <button type="button" id="togglePassword" class="text-btn" aria-label="Show passphrase" aria-pressed="false">Show</button>
+              </span>
+            </div>
+            <ul id="passRules" class="pass-rules" aria-label="Passphrase rules" hidden>
+              <li data-rule="length">8 or more characters</li>
+              <li data-rule="lower">One lowercase letter (a–z)</li>
+              <li data-rule="upper">One uppercase letter (A–Z)</li>
+              <li data-rule="number">One number (0–9)</li>
+              <li data-rule="symbol">One symbol (!@#$…)</li>
+            </ul>
+            <p id="authHint" class="field-hint">Your passphrase never leaves this browser.</p>
           </div>
-          <p id="authHint" class="field-hint">Your passphrase never leaves this browser.</p>
+          <div id="totpField" class="field" hidden>
+            <label class="field-label" for="authTotp">Code from your authenticator app</label>
+            <input id="authTotp" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="123456">
+          </div>
+          <div id="passkeyField" class="field" hidden>
+            <p class="field-hint">Use this device's fingerprint, face, or screen lock. Select the button below to continue.</p>
+          </div>
+          <p id="twoFactorNote" class="two-factor-note" hidden></p>
           <div id="authError" class="form-error" role="alert" hidden></div>
           <button type="submit" id="authSubmit" class="btn-primary">
             <span id="authSubmitLabel">Unlock inbox</span>
+            <span class="btn-arrow" aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <form id="unlockForm" class="unlock-form" novalidate hidden>
+          <div class="field">
+            <label class="field-label" for="unlockPassword">Passphrase for <span id="unlockUsername"></span></label>
+            <span class="password-wrap">
+              <input id="unlockPassword" type="password" autocomplete="current-password" placeholder="Your passphrase" required>
+            </span>
+          </div>
+          <p class="field-hint">Your passphrase decrypts your private key in this browser. The server never sees it.</p>
+          <div id="unlockError" class="form-error" role="alert" hidden></div>
+          <button type="submit" id="unlockSubmit" class="btn-primary">
+            <span id="unlockSubmitLabel">Unlock messages</span>
             <span class="btn-arrow" aria-hidden="true">→</span>
           </button>
         </form>
@@ -116,6 +155,9 @@
           <strong id="meName"></strong>
           <span><i class="status-dot"></i>Encrypted session</span>
         </div>
+        <button id="securityBtn" class="icon-btn icon-btn-dark" type="button" aria-label="Account security" title="Account security">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-2.9 8.2-7 9.5-4.1-1.3-7-5.1-7-9.5V6l7-3z"/><path d="M9 12.2l2.1 2.1 4-4.2"/></svg>
+        </button>
         <button id="lockBtn" class="icon-btn icon-btn-dark" type="button" aria-label="Lock and sign out" title="Lock and sign out">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
         </button>
@@ -188,6 +230,67 @@
       </div>
       <div id="safetyNumber" class="safety-number" aria-label="Safety number"></div>
       <p class="verify-help">Compare these eight groups of digits with <strong id="verifyPeerName"></strong> in person or on a call you trust.</p>
+      <form method="dialog" class="modal-actions">
+        <button class="btn-primary btn-compact" type="submit">Done</button>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="securityDialog" class="modal" aria-labelledby="securityTitle">
+    <div class="modal-card security-card">
+      <div class="modal-head">
+        <div class="modal-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-2.9 8.2-7 9.5-4.1-1.3-7-5.1-7-9.5V6l7-3z"/><path d="M9 12.2l2.1 2.1 4-4.2"/></svg>
+        </div>
+        <h2 id="securityTitle">Account security</h2>
+        <p>Sign-in methods and two-factor authentication.</p>
+      </div>
+
+      <section class="sec-block">
+        <h3>Passphrase</h3>
+        <p class="sec-note">Always on. It also unlocks your encrypted messages in this browser.</p>
+      </section>
+
+      <section class="sec-block">
+        <h3>Passkey</h3>
+        <p class="sec-note">Use this device's fingerprint, face, or screen lock to sign in.</p>
+        <ul id="passkeyList" class="passkey-list"></ul>
+        <div class="sec-row">
+          <input id="passkeyLabel" type="text" maxlength="40" placeholder="Passkey name (optional)" aria-label="Passkey name">
+          <button id="addPasskeyBtn" type="button" class="ghost-btn">Add passkey</button>
+        </div>
+        <p id="passkeyMsg" class="sec-msg" hidden></p>
+      </section>
+
+      <section class="sec-block">
+        <h3>Authenticator app</h3>
+        <p class="sec-note" id="totpState">Off</p>
+        <div id="totpSetup" hidden>
+          <p class="sec-note">Add this key to your authenticator app (for example Google Authenticator, Aegis, or 1Password):</p>
+          <code id="totpSecret" class="totp-secret"></code>
+          <a id="totpLink" class="sec-link" href="#">Open in authenticator app</a>
+          <div class="sec-row">
+            <input id="totpSetupCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit code from the app">
+            <button id="totpEnableBtn" type="button" class="ghost-btn">Turn on</button>
+          </div>
+        </div>
+        <div class="sec-row" id="totpOffRow">
+          <button id="totpSetupBtn" type="button" class="ghost-btn">Set up authenticator</button>
+        </div>
+        <div id="totpDisableRow" hidden class="sec-row">
+          <input id="totpDisableCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Current 6-digit code" aria-label="Current 6-digit code">
+          <button id="totpDisableBtn" type="button" class="ghost-btn">Turn off</button>
+        </div>
+        <p id="totpMsg" class="sec-msg" hidden></p>
+      </section>
+
+      <section class="sec-block">
+        <h3>Two-factor sign-in</h3>
+        <p class="sec-note" id="twoFactorNote">When on, sign-in needs any two of the three methods. When off, any one method is enough.</p>
+        <label class="sec-toggle"><input type="checkbox" id="twoFactorToggle"> Require two methods to sign in</label>
+        <p id="twoFactorMsg" class="sec-msg" hidden></p>
+      </section>
+
       <form method="dialog" class="modal-actions">
         <button class="btn-primary btn-compact" type="submit">Done</button>
       </form>
