@@ -1,32 +1,48 @@
 # hush-messenger
 
-Hush is a simple web messenger with end-to-end encryption.
+Hush is a simple web messenger with end-to-end encryption. It also has a built-in AI helper, Hush Assistant.
 
-- Live app: https://hush-messenger-tkf9g3.freebuff.site/
 - App folder: `hush-messenger/`
+- Live app: https://hush-messenger-tkf9g3.freebuff.site/
 
 Messages are encrypted in the browser with Web Crypto (ECDH P-256, HKDF-SHA-256, AES-256-GCM).
 The server stores only ciphertext, public keys, and an encrypted backup of each private key.
-The deployed Worker uses D1 for storage and Freebuff Sites realtime rooms for live delivery.
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
-| `hush-messenger/worker.js` | Cloudflare Worker: API, D1 storage, realtime tickets, static assets |
-| `hush-messenger/public/` | Browser app (HTML, CSS, crypto, UI, realtime client) |
-| `hush-messenger/freebuff-realtime/server.js` | Server helper for realtime tickets and publishes |
-| `hush-messenger/freebuff-site.json` | Freebuff Sites deploy manifest |
-| `hush-messenger/server.js` | Local Node server (Express + ws, JSON file storage) |
+| `hush-messenger/server.js` | Node server (Express + ws, JSON file storage). Serves the app, accounts, messages, and the assistant. |
+| `hush-messenger/worker.js` | Cloudflare Worker version: API, D1 storage, realtime tickets, static assets. |
+| `hush-messenger/public/` | Browser app (HTML, CSS, crypto, UI, realtime client). |
+| `hush-messenger/freebuff-realtime/` | Realtime helper for the Worker version (local test setup only). |
+| `hush-messenger/freebuff-site.json` | Freebuff Sites deploy manifest. |
+| `hush-messenger/wrangler.jsonc` | Local Worker test config for `wrangler dev`. |
+| `hush-messenger/package.json` | Scripts and dependencies. |
 
-## Local development
-
-The Node server needs no cloud setup. Live delivery uses polling there.
+## Run the Node server
 
     cd hush-messenger
     npm install
     npm start        # http://localhost:3000
 
+Settings (all optional):
+
+- `PORT` (default 3000), `HOST` (default 0.0.0.0), `DATA_DIR` (default `./data`)
+- `GROQ_API_KEY`: if set, the assistant uses Groq first. `GROQ_MODEL` overrides the model.
+- With no key, the assistant uses free keyless AI providers. They need no key and have fair-use limits.
+
+## Hush Assistant
+
+- Built-in contact `hush-bot` ("Hush Assistant") in every account.
+- Its chat is not end-to-end encrypted. History stays in the browser only.
+- Server route: `POST /api/assistant`.
+
+## Hosting
+
+GitHub Pages serves static files only. Hush needs a server for accounts, message relay, and the assistant, so it cannot run on GitHub Pages alone.
+Run the Node server on any Node host (for example Render or Railway) from this GitHub repo, or deploy `worker.js` to Cloudflare Workers.
+
 ## Limits
 
-No forward secrecy, attachments, or group chats yet.
+No forward secrecy, attachments, group chats, or key rotation yet.

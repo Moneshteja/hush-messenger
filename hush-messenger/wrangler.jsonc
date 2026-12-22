@@ -1,0 +1,30 @@
+// Local Workers test config for `wrangler dev`. Not used by Sites deploy.
+{
+  "name": "hush-local",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hush-local",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REALTIME",
+        "class_name": "FreebuffRealtime",
+        "script_name": "freebuff-sites-realtime-local"
+      }
+    ]
+  },
+  "dev": {
+    "ip": "0.0.0.0",
+    "port": 8787
+  }
+}
