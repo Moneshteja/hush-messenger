@@ -19,6 +19,7 @@ The server stores only ciphertext, public keys, and an encrypted backup of each 
 | `hush-messenger/freebuff-site.json` | Freebuff Sites deploy manifest. |
 | `hush-messenger/wrangler.jsonc` | Local Worker test config for `wrangler dev`. |
 | `hush-messenger/package.json` | Scripts and dependencies. |
+| `render.yaml` | Render blueprint: deploy this repo as a free Node web service. |
 
 ## Run the Node server
 
@@ -38,10 +39,21 @@ Settings (all optional):
 - Its chat is not end-to-end encrypted. History stays in the browser only.
 - Server route: `POST /api/assistant`.
 
-## Hosting
+## Hosting from GitHub
 
 GitHub Pages serves static files only. Hush needs a server for accounts, message relay, and the assistant, so it cannot run on GitHub Pages alone.
-Run the Node server on any Node host (for example Render or Railway) from this GitHub repo, or deploy `worker.js` to Cloudflare Workers.
+
+Deploy this GitHub repo on Render (free plan):
+
+1. Sign in at https://render.com with your GitHub account.
+2. Select "New" then "Blueprint".
+3. Pick the repo `Moneshteja/hush-messenger`. Render reads `render.yaml`.
+4. Select "Apply". Render builds and starts the app from the `hush-messenger` folder.
+5. Open the web service URL that Render gives you. It looks like `https://hush-messenger-xxxx.onrender.com`.
+
+Note: the free plan has no permanent disk. Accounts and messages are kept in `data/db.json`, so they can reset when Render restarts or redeploys the app. Add a paid disk with `DATA_DIR=/var/data` or use a real database for long-term use. The free service also sleeps after 15 minutes with no traffic; the first visit after that is slow.
+
+Or deploy `worker.js` to Cloudflare Workers with D1 storage.
 
 ## Limits
 
