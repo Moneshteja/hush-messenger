@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#1a1814">
+  <meta name="description" content="Hush is a simple messenger with end-to-end encryption.">
+  <title>Hush — private messenger</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231a1814'/%3E%3Cpath d='M22 30v-6a10 10 0 0 1 20 0v6' fill='none' stroke='%23f4efe6' stroke-width='5' stroke-linecap='round'/%3E%3Crect x='17' y='29' width='30' height='23' rx='6' fill='%23ff6b3d'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="authView" class="auth">
+    <section class="auth-story" aria-label="About Hush">
+      <header class="story-top">
+        <div class="brand brand-light">hush<span>.</span></div>
+        <span class="eyebrow">Private messenger</span>
+      </header>
+
+      <div class="story-copy">
+        <p class="kicker kicker-light"><span class="kicker-line"></span> End-to-end encrypted</p>
+        <h1>Say what you mean.<span>Nobody else can read it.</span></h1>
+        <p class="story-lead">Hush locks every message in your browser before it leaves. The server only sees scrambled text.</p>
+      </div>
+
+      <ul class="story-points">
+        <li>
+          <span class="point-num">01</span>
+          <div>
+            <strong>Keys stay with you</strong>
+            <p>Your private key is unlocked by your passphrase, in this browser only.</p>
+          </div>
+        </li>
+        <li>
+          <span class="point-num">02</span>
+          <div>
+            <strong>Nothing readable on the server</strong>
+            <p>Messages are sealed with AES-256-GCM before they are sent.</p>
+          </div>
+        </li>
+        <li>
+          <span class="point-num">03</span>
+          <div>
+            <strong>Verify who you talk to</strong>
+            <p>Compare a short safety number to rule out a middleman.</p>
+          </div>
+        </li>
+      </ul>
+
+      <footer class="story-foot">Built on open web crypto: ECDH P-256, HKDF, AES-256-GCM.</footer>
+    </section>
+
+    <section class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button type="button" class="auth-tab is-active" id="tabSignIn" role="tab" aria-selected="true" aria-controls="authForm">Sign in</button>
+          <button type="button" class="auth-tab" id="tabRegister" role="tab" aria-selected="false" aria-controls="authForm">Create account</button>
+        </div>
+
+        <div class="auth-head">
+          <h2 id="authTitle">Welcome back</h2>
+          <p id="authSubtitle">Unlock your messages in this browser.</p>
+        </div>
+
+        <form id="authForm" novalidate autocomplete="on">
+          <div class="field">
+            <label class="field-label" for="authUsername">Username</label>
+            <input id="authUsername" name="username" type="text" inputmode="text" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="e.g. ada_lovelace" maxlength="20" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="authPassword">Passphrase</label>
+            <span class="password-wrap">
+              <input id="authPassword" name="password" type="password" autocomplete="current-password" placeholder="Your passphrase" required>
+              <button type="button" id="togglePassword" class="text-btn" aria-label="Show passphrase" aria-pressed="false">Show</button>
+            </span>
+          </div>
+          <p id="authHint" class="field-hint">Your passphrase never leaves this browser.</p>
+          <div id="authError" class="form-error" role="alert" hidden></div>
+          <button type="submit" id="authSubmit" class="btn-primary">
+            <span id="authSubmitLabel">Unlock inbox</span>
+            <span class="btn-arrow" aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <p id="authFineprint" class="auth-fineprint">Your private key is decrypted locally. The server cannot read your messages.</p>
+      </div>
+      <p class="auth-note">No phone number. No tracking. Just a username and a passphrase.</p>
+    </section>
+  </div>
+
+  <div id="appView" class="app" hidden>
+    <aside class="sidebar" aria-label="Conversations">
+      <header class="sidebar-head">
+        <div class="brand brand-light">hush<span>.</span></div>
+      </header>
+
+      <section class="new-chat" aria-label="Start a new chat">
+        <form id="newChatForm" novalidate>
+          <label class="sr-only" for="newChatInput">Start a chat with a username</label>
+          <input id="newChatInput" type="text" placeholder="New chat: username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="20">
+          <button type="submit" id="newChatBtn" aria-label="Start chat" title="Start chat">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </form>
+        <p class="new-chat-hint">Find someone by their username.</p>
+      </section>
+
+      <p class="list-label">Conversations</p>
+      <nav id="convos" class="convos" aria-label="Chats"></nav>
+
+      <footer class="me">
+        <div class="avatar avatar-me" id="meAvatar" aria-hidden="true"></div>
+        <div class="me-text">
+          <strong id="meName"></strong>
+          <span><i class="status-dot"></i>Encrypted session</span>
+        </div>
+        <button id="lockBtn" class="icon-btn icon-btn-dark" type="button" aria-label="Lock and sign out" title="Lock and sign out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
+        </button>
+      </footer>
+    </aside>
+
+    <main class="chat" aria-label="Messages">
+      <section id="emptyState" class="empty-state">
+        <div class="empty-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10.5" rx="3"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <p class="kicker kicker-dark"><span class="kicker-line"></span> Your private space</p>
+        <h2>Pick up where<br><em>you left off.</em></h2>
+        <p>Choose a chat on the left, or start a new one with a username. Every message is encrypted before it leaves this browser.</p>
+        <div class="empty-legend" aria-label="Encryption details">
+          <span class="legend-pill">ECDH P-256</span>
+          <span class="legend-pill">AES-256-GCM</span>
+          <span class="legend-pill">No plaintext on server</span>
+        </div>
+      </section>
+
+      <section id="chatScreen" class="chat-screen" hidden aria-label="Conversation">
+        <header class="chat-head">
+          <button id="backBtn" class="icon-btn back-btn" type="button" aria-label="Back to chats">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <div class="avatar avatar-peer" id="peerAvatar" aria-hidden="true"></div>
+          <div class="chat-peer">
+            <strong id="peerName"></strong>
+            <span class="secure-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
+              End-to-end encrypted
+            </span>
+          </div>
+          <button id="verifyBtn" class="ghost-btn" type="button">Verify keys</button>
+        </header>
+
+        <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Message history" tabindex="0"></div>
+
+        <div class="composer-wrap">
+          <form id="composer" class="composer" autocomplete="off">
+            <label class="sr-only" for="messageInput">Message</label>
+            <textarea id="messageInput" rows="1" maxlength="4000" placeholder="Write a message…" enterkeyhint="send"></textarea>
+            <button id="sendBtn" class="send-btn" type="submit" aria-label="Send message" title="Send">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10.5 13.5"/><path d="M21 3l-6.5 18-4-8.5L2 8.5 21 3z"/></svg>
+            </button>
+          </form>
+          <p class="composer-note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
+            Encrypted in your browser. Enter to send, Shift + Enter for a new line.
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="verifyDialog" class="modal" aria-labelledby="verifyTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5.5c0 4.4-2.9 8.2-7 9.5-4.1-1.3-7-5.1-7-9.5V6l7-3z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/></svg>
+        </div>
+        <h2 id="verifyTitle">Verify this chat</h2>
+        <p>If this code matches on both screens, no one is sitting in the middle.</p>
+      </div>
+      <div class="verify-pair">
+        <span id="verifyMe"></span>
+        <span class="verify-x" aria-hidden="true">↔</span>
+        <span id="verifyPeer"></span>
+      </div>
+      <div id="safetyNumber" class="safety-number" aria-label="Safety number"></div>
+      <p class="verify-help">Compare these eight groups of digits with <strong id="verifyPeerName"></strong> in person or on a call you trust.</p>
+      <form method="dialog" class="modal-actions">
+        <button class="btn-primary btn-compact" type="submit">Done</button>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <noscript>
+    <p class="noscript">Hush needs JavaScript to encrypt and decrypt your messages in the browser.</p>
+  </noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
