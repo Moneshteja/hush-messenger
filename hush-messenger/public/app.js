@@ -11,6 +11,13 @@ import {
   MAX_MESSAGE_LENGTH,
 } from './crypto.js';
 import { connectRealtime } from './realtime.js';
+import {
+  passphraseRules,
+  passphraseProblems,
+  getPasskeyCredential,
+  passkeyErrorMessage,
+  initSecurityPanel,
+} from './auth-methods.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -62,6 +69,22 @@ const ui = {
   secureNote: $('secureNote'),
   secureNoteText: $('secureNoteText'),
   toast: $('toast'),
+  authMethods: $('authMethods'),
+  methodTabs: Array.from(document.querySelectorAll('.method-tab')),
+  passphraseFields: $('passphraseFields'),
+  passRules: $('passRules'),
+  totpField: $('totpField'),
+  authTotp: $('authTotp'),
+  passkeyField: $('passkeyField'),
+  twoFactorNote: $('twoFactorNote'),
+  unlockForm: $('unlockForm'),
+  unlockUsername: $('unlockUsername'),
+  unlockPassword: $('unlockPassword'),
+  unlockError: $('unlockError'),
+  unlockSubmit: $('unlockSubmit'),
+  unlockSubmitLabel: $('unlockSubmitLabel'),
+  securityBtn: $('securityBtn'),
+  securityDialog: $('securityDialog'),
 };
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -87,7 +110,12 @@ const state = {
   botThinking: false,
   botNotice: '',
   authMode: 'signin',
+  authMethod: 'passphrase',
+  authStep: 'first',
+  pending: null,
+  pendingWrap: null,
   authBusy: false,
+  securityPanel: null,
 };
 
 let toastTimer = null;
@@ -161,9 +189,67 @@ function showToast(message) {
 
 /* Auth screen */
 
+const AUTH_METHOD_LABEL = { passphrase: 'Passphrase', passkey: 'Passkey', totp: 'Authenticator code' };
+const AUTH_SUBMIT_LABEL = { passphrase: 'Unlock inbox', passkey: 'Continue with passkey', totp: 'Continue with code' };
+
+function idleSubmitLabel() {
+  if (state.authMode === 'register') return 'Create encrypted account';
+  const label = AUTH_METHOD_LABEL[state.authMethod] || 'Continue';
+  if (state.authStep === 'second') return `Confirm with ${label.toLowerCase()}`;
+  return AUTH_SUBMIT_LABEL[state.authMethod] || 'Continue';
+}
+
+function updateRules() {
+  for (const rule of passphraseRules(ui.authPassword.value)) {
+    const item = ui.passRules.querySelector(`[data-rule="${rule.id}"]`);
+    if (item) item.classList.toggle('ok', rule.ok);
+  }
+}
+
+function applyAuthMethod() {
+  const register = state.authMode === 'register';
+  const method = register ? 'passphrase' : state.authMethod;
+  const second = state.authStep === 'second';
+  for (const tab of ui.methodTabs) {
+    const active = tab.dataset.method === method;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.disabled = second && Boolean(state.pending) && !state.pending.methods.includes(tab.dataset.method);
+  }
+  ui.passphraseFields.hidden = method !== 'passphrase';
+  ui.totpField.hidden = method !== 'totp';
+  ui.passkeyField.hidden = method !== 'passkey';
+  ui.passRules.hidden = !register;
+  ui.authPassword.autocomplete = register ? 'new-password' : 'current-password';
+  ui.authPassword.placeholder = register ? 'e.g. Sunset-Harbor-42' : 'Your passphrase';
+  ui.authHint.textContent = register
+    ? 'Mix capitals, lowercase letters, numbers, and symbols.'
+    : 'Your passphrase never leaves this browser.';
+  ui.authSubmitLabel.textContent = idleSubmitLabel();
+  ui.twoFactorNote.hidden = !second;
+  if (second) ui.twoFactorNote.textContent = 'Two-factor authentication is on. Confirm with another method.';
+  if (register) updateRules();
+}
+
+function resetAuthFlow() {
+  state.authStep = 'first';
+  state.pending = null;
+  state.pendingWrap = null;
+  state.authMethod = 'passphrase';
+  ui.authForm.hidden = false;
+  ui.unlockForm.hidden = true;
+  ui.authUsername.readOnly = false;
+  ui.authTotp.value = '';
+  ui.unlockPassword.value = '';
+  ui.unlockError.hidden = true;
+  hideAuthError();
+  for (const tab of ui.methodTabs) tab.disabled = false;
+}
+
 function setAuthMode(mode) {
   state.authMode = mode;
   const signIn = mode === 'signin';
+  resetAuthFlow();
 
   ui.tabSignIn.classList.toggle('is-active', signIn);
   ui.tabRegister.classList.toggle('is-active', !signIn);
@@ -172,14 +258,9 @@ function setAuthMode(mode) {
 
   ui.authTitle.textContent = signIn ? 'Welcome back' : 'Create your account';
   ui.authSubtitle.textContent = signIn
-    ? 'Unlock your messages in this browser.'
+    ? 'Pick a sign-in method below.'
     : 'Pick a username and passphrase. Your keys are made here, in this browser.';
-  ui.authSubmitLabel.textContent = signIn ? 'Unlock inbox' : 'Create encrypted account';
-  ui.authPassword.autocomplete = signIn ? 'current-password' : 'new-password';
-  ui.authPassword.placeholder = signIn ? 'Your passphrase' : 'At least 8 characters';
-  ui.authHint.textContent = signIn
-    ? 'Your passphrase never leaves this browser.'
-    : 'Use at least 8 characters. A longer phrase is stronger.';
+  ui.authMethods.hidden = !signIn;
   ui.authFineprint.textContent = signIn
     ? 'Your private key is decrypted locally. The server cannot read your messages.'
     : 'The server stores your public key and an encrypted backup of your private key — never your passphrase.';
@@ -189,7 +270,7 @@ function setAuthMode(mode) {
   ui.togglePassword.textContent = 'Show';
   ui.togglePassword.setAttribute('aria-label', 'Show passphrase');
   ui.togglePassword.setAttribute('aria-pressed', 'false');
-  hideAuthError();
+  applyAuthMethod();
 }
 
 function showAuthError(message) {
@@ -211,9 +292,9 @@ function setAuthBusy(busy) {
   ui.tabRegister.disabled = busy;
   ui.authSubmit.disabled = busy;
   if (busy) {
-    ui.authSubmitLabel.textContent = state.authMode === 'register' ? 'Creating your keys…' : 'Unlocking…';
+    ui.authSubmitLabel.textContent = state.authMode === 'register' ? 'Creating your keys…' : 'Checking…';
   } else {
-    ui.authSubmitLabel.textContent = state.authMode === 'register' ? 'Create encrypted account' : 'Unlock inbox';
+    ui.authSubmitLabel.textContent = idleSubmitLabel();
   }
 }
 
@@ -234,6 +315,7 @@ async function handleAuthSubmit(event) {
   if (state.authBusy) return;
   hideAuthError();
 
+  const register = state.authMode === 'register';
   const username = normalizeUsername(ui.authUsername.value);
   const passphrase = ui.authPassword.value;
   ui.authUsername.value = username;
@@ -243,17 +325,31 @@ async function handleAuthSubmit(event) {
     ui.authUsername.focus();
     return;
   }
-  if (passphrase.length < 8) {
-    showAuthError('Your passphrase needs at least 8 characters.');
-    ui.authPassword.focus();
-    return;
+
+  if (register) {
+    const problems = passphraseProblems(passphrase);
+    if (problems.length > 0) {
+      showAuthError(`Your passphrase needs ${problems.join(', ')}.`);
+      ui.authPassword.focus();
+      return;
+    }
+  } else if (state.authMethod === 'passphrase') {
+    if (!passphrase) {
+      showAuthError('Enter your passphrase.');
+      ui.authPassword.focus();
+      return;
+    }
+  } else if (state.authMethod === 'totp') {
+    if (!/^\d{6}$/.test(ui.authTotp.value.replace(/\s+/g, ''))) {
+      showAuthError('Enter the 6-digit code from your authenticator app.');
+      ui.authTotp.focus();
+      return;
+    }
   }
 
-  const mode = state.authMode;
   setAuthBusy(true);
-
   try {
-    if (mode === 'register') {
+    if (register) {
       const identity = await prepareNewIdentity(passphrase, username);
       const data = await api('/api/register', {
         method: 'POST',
@@ -272,33 +368,164 @@ async function handleAuthSubmit(event) {
         publicKey: identity.publicKey,
         privateKey: identity.privateKey,
       });
-    } else {
+    } else if (state.authMethod === 'passphrase') {
       const params = await api(`/api/auth/params?username=${encodeURIComponent(username)}`, { auth: false });
       const { authKeyB64, wrapKey } = await deriveLoginKeys(passphrase, params.kdf);
       const data = await api('/api/login', {
         method: 'POST',
         auth: false,
-        body: { username, authKey: authKeyB64 },
+        body: { username, authKey: authKeyB64, ticket: state.pending ? state.pending.ticket : undefined },
       });
-
-      let privateKey;
-      try {
-        privateKey = await decryptIdentity(wrapKey, data.user.username, data.keyBackup);
-      } catch {
-        throw new Error('Could not unlock your private key. Check your passphrase and try again.');
-      }
-      const publicKey = await importPublicKey(data.user.publicKey);
-      await startSession(data.token, {
-        username: data.user.username,
-        publicKeyB64: data.user.publicKey,
-        publicKey,
-        privateKey,
+      await afterFactor(data, wrapKey);
+    } else if (state.authMethod === 'totp') {
+      const data = await api('/api/totp/login', {
+        method: 'POST',
+        auth: false,
+        body: { username, code: ui.authTotp.value, ticket: state.pending ? state.pending.ticket : undefined },
       });
+      await afterFactor(data, null);
+    } else {
+      await loginWithPasskey(username);
     }
   } catch (error) {
-    showAuthError(error instanceof ApiError ? error.message : (error && error.message) || 'Something went wrong. Try again.');
+    showAuthError(friendlyAuthError(error));
   } finally {
     setAuthBusy(false);
+  }
+}
+
+function friendlyAuthError(error) {
+  if (error instanceof ApiError) return error.message;
+  if (error && ['InvalidStateError', 'NotAllowedError', 'AbortError', 'NotSupportedError', 'SecurityError'].includes(error.name)) {
+    return passkeyErrorMessage(error);
+  }
+  return (error && error.message) || 'Something went wrong. Try again.';
+}
+
+function focusAuthInput() {
+  if (state.authMethod === 'passphrase') ui.authPassword.focus();
+  else if (state.authMethod === 'totp') ui.authTotp.focus();
+  else ui.authSubmit.focus();
+}
+
+async function loginWithPasskey(username) {
+  const beginBody = state.pending ? { username, ticket: state.pending.ticket } : { username };
+  const options = await api('/api/passkey/begin', { method: 'POST', auth: false, body: beginBody });
+  let credential;
+  try {
+    credential = await getPasskeyCredential(options);
+  } catch (error) {
+    showAuthError(passkeyErrorMessage(error));
+    return;
+  }
+  const data = await api('/api/passkey/finish', {
+    method: 'POST',
+    auth: false,
+    body: { ticket: options.ticket, credential },
+  });
+  await afterFactor(data, null);
+}
+
+async function afterFactor(data, wrapKey) {
+  if (data && data.twoFactor) {
+    state.authStep = 'second';
+    state.pending = {
+      ticket: data.ticket,
+      username: data.user.username,
+      methods: Array.isArray(data.methods) ? data.methods : [],
+    };
+    if (wrapKey) state.pendingWrap = wrapKey;
+    const nextMethod = state.pending.methods.includes(state.authMethod) ? state.authMethod : state.pending.methods[0];
+    state.authMethod = nextMethod || 'passphrase';
+    ui.authUsername.value = data.user.username;
+    ui.authUsername.readOnly = true;
+    ui.authPassword.value = '';
+    ui.authTotp.value = '';
+    ui.authTitle.textContent = 'Second step';
+    ui.authSubtitle.textContent = 'Two-factor authentication is on. Confirm with another method.';
+    hideAuthError();
+    applyAuthMethod();
+    focusAuthInput();
+    return;
+  }
+  await finishLogin(data, wrapKey || state.pendingWrap);
+}
+
+async function finishLogin(data, wrapKey) {
+  const username = data.user.username;
+  state.pending = null;
+  state.pendingWrap = null;
+  state.authStep = 'first';
+  if (!wrapKey) {
+    showUnlockStep(data);
+    return;
+  }
+  let privateKey;
+  try {
+    privateKey = await decryptIdentity(wrapKey, username, data.keyBackup);
+  } catch {
+    showUnlockStep(data);
+    return;
+  }
+  const publicKey = await importPublicKey(data.user.publicKey);
+  await startSession(data.token, {
+    username,
+    publicKeyB64: data.user.publicKey,
+    publicKey,
+    privateKey,
+  });
+}
+
+function showUnlockStep(data) {
+  state.authStep = 'unlock';
+  state.pending = { token: data.token, user: data.user, kdf: data.kdf, keyBackup: data.keyBackup };
+  ui.authForm.hidden = true;
+  ui.authMethods.hidden = true;
+  ui.unlockForm.hidden = false;
+  ui.unlockUsername.textContent = data.user.username;
+  ui.unlockPassword.value = '';
+  ui.unlockError.hidden = true;
+  ui.authTitle.textContent = 'Unlock your messages';
+  ui.authSubtitle.textContent = 'Your passphrase decrypts your messages in this browser.';
+  ui.unlockPassword.focus();
+}
+
+async function handleUnlockSubmit(event) {
+  event.preventDefault();
+  const pending = state.pending;
+  if (!pending || state.authStep !== 'unlock' || state.authBusy) return;
+  const passphrase = ui.unlockPassword.value;
+  if (!passphrase) {
+    ui.unlockError.textContent = 'Enter your passphrase.';
+    ui.unlockError.hidden = false;
+    return;
+  }
+  state.authBusy = true;
+  ui.unlockSubmit.disabled = true;
+  ui.unlockSubmitLabel.textContent = 'Unlocking…';
+  ui.unlockError.hidden = true;
+  try {
+    const { wrapKey } = await deriveLoginKeys(passphrase, pending.kdf);
+    let privateKey;
+    try {
+      privateKey = await decryptIdentity(wrapKey, pending.user.username, pending.keyBackup);
+    } catch {
+      throw new Error('Could not unlock your messages. Check your passphrase and try again.');
+    }
+    const publicKey = await importPublicKey(pending.user.publicKey);
+    await startSession(pending.token, {
+      username: pending.user.username,
+      publicKeyB64: pending.user.publicKey,
+      publicKey,
+      privateKey,
+    });
+  } catch (error) {
+    ui.unlockError.textContent = (error && error.message) || 'Could not unlock your messages.';
+    ui.unlockError.hidden = false;
+  } finally {
+    state.authBusy = false;
+    ui.unlockSubmit.disabled = false;
+    ui.unlockSubmitLabel.textContent = 'Unlock messages';
   }
 }
 
@@ -350,6 +577,7 @@ function resetChatState() {
   ui.peerAvatar.textContent = '';
   ui.messages.replaceChildren();
   if (ui.verifyDialog.open) ui.verifyDialog.close();
+  if (ui.securityDialog.open) ui.securityDialog.close();
   ui.safetyNumber.replaceChildren();
 }
 
@@ -1174,6 +1402,31 @@ function bindEvents() {
   });
   ui.authPassword.addEventListener('input', hideAuthError);
 
+  for (const tab of ui.methodTabs) {
+    tab.addEventListener('click', () => {
+      if (state.authBusy || state.authMode !== 'signin') return;
+      if (state.authStep === 'second' && state.pending && !state.pending.methods.includes(tab.dataset.method)) return;
+      state.authMethod = tab.dataset.method;
+      hideAuthError();
+      applyAuthMethod();
+      focusAuthInput();
+    });
+  }
+
+  ui.authTotp.addEventListener('input', () => {
+    ui.authTotp.value = ui.authTotp.value.replace(/[^0-9]/g, '').slice(0, 6);
+    hideAuthError();
+  });
+
+  ui.unlockForm.addEventListener('submit', handleUnlockSubmit);
+  ui.unlockPassword.addEventListener('input', () => {
+    ui.unlockError.hidden = true;
+  });
+
+  ui.authPassword.addEventListener('input', () => {
+    if (state.authMode === 'register') updateRules();
+  });
+
   ui.togglePassword.addEventListener('click', () => {
     const show = ui.authPassword.type === 'password';
     ui.authPassword.type = show ? 'text' : 'password';
@@ -1186,6 +1439,9 @@ function bindEvents() {
   ui.authForm.addEventListener('submit', handleAuthSubmit);
 
   ui.lockBtn.addEventListener('click', () => signOut());
+  ui.securityBtn.addEventListener('click', () => {
+    if (state.securityPanel) state.securityPanel.open();
+  });
 
   ui.newChatInput.addEventListener('input', () => normalizeHandleInput(ui.newChatInput));
   ui.newChatForm.addEventListener('submit', handleNewChat);
@@ -1212,6 +1468,7 @@ function bindEvents() {
 }
 
 function init() {
+  state.securityPanel = initSecurityPanel({ api, showToast });
   bindEvents();
   renderConversations();
   const lastUsername = storageGet('hush:last-username') || '';
