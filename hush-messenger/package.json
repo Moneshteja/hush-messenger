@@ -1,0 +1,19 @@
+{
+  "name": "hush-messenger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A simple web messenger with end-to-end encryption.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node --check worker.js && node --check server.js && node --check public/app.js && node --check public/crypto.js && node --check public/realtime.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "wrangler": "4.148.0"
+  }
+}
