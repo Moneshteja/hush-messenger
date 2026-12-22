@@ -1,0 +1,25 @@
+/* Styles for the built-in Hush Assistant chat. */
+
+.secure-note.is-bot {
+  color: var(--accent-strong);
+}
+
+.bubble-text.is-note {
+  font-size: 13.5px;
+}
+
+.bubble-note {
+  border-style: dashed;
+  background: #fff9f2;
+  color: #6d6458;
+  max-width: min(84%, 560px);
+}
+
+.avatar-bot {
+  background: #ffd9c9;
+  color: #7a2f12;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
